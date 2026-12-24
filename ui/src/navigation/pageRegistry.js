@@ -1,0 +1,19 @@
+/** One route registry and one navigation model for the desktop shell. */
+export const PAGE_REGISTRY = Object.freeze({
+  chat: Object.freeze({ id: "chat", label: { fa: "گفت‌وگو", en: "Chat" }, status: "available" }),
+  memories: Object.freeze({ id: "memories", label: { fa: "حافظه", en: "Memories" }, status: "available" }),
+  gallery: Object.freeze({ id: "gallery", label: { fa: "کتابخانه", en: "Library" }, status: "available" }),
+  voice: Object.freeze({ id: "voice", label: { fa: "صدا", en: "Voice" }, status: "available" }),
+  settings: Object.freeze({ id: "settings", label: { fa: "تنظیمات", en: "Settings" }, status: "available" })
+});
+
+export const NAVIGATION_ITEMS = Object.freeze([
+  Object.freeze({ id: "chat", kind: "page", icon: "chat", label: PAGE_REGISTRY.chat.label }),
+  Object.freeze({ id: "gallery", kind: "page", icon: "gallery", label: PAGE_REGISTRY.gallery.label }),
+  Object.freeze({ id: "settings", kind: "page", icon: "settings", label: PAGE_REGISTRY.settings.label })
+]);
+
+export function resolvePage(pageId) {
+  if (typeof pageId !== "string" || !Object.prototype.hasOwnProperty.call(PAGE_REGISTRY, pageId)) return null;
+  return PAGE_REGISTRY[pageId];
+}
