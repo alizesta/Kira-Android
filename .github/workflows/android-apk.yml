@@ -1,0 +1,63 @@
+name: Build Android APK
+on:
+  workflow_dispatch:
+  push:
+    paths: ['android/lib.rs', 'android/prepare.py', '.github/workflows/android-apk.yml']
+permissions:
+  contents: write
+concurrency:
+  group: android-apk
+  cancel-in-progress: true
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: ui/.nvmrc
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Build
+        id: build
+        run: |
+          set -o pipefail
+          {
+            rustup target add aarch64-linux-android
+            export NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+            python3 android/prepare.py
+            cd ui
+            npm ci --no-audit --no-fund
+            npx tauri android init --ci
+            npx tauri icon ../assets/kira_icon.png
+            npx tauri android build --apk --debug --target aarch64
+          } 2>&1 | tee /tmp/build.log
+      - name: Publish APK
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          apk=$(find ui/src-tauri/gen/android -name '*.apk' | head -1)
+          cp "$apk" Kira-debug.apk
+          gh release delete android-latest --yes --cleanup-tag || true
+          gh release create android-latest Kira-debug.apk --title "Kira Android (debug)" --notes "Automatic debug build from $(cat UPSTREAM)."
+      - name: Report
+        if: always()
+        run: |
+          git checkout -q -- . && git clean -qfd -e android
+          git pull -q --rebase
+          {
+            echo "# Android APK build: ${{ steps.build.outcome }}"
+            echo
+            echo '```'
+            grep -E -A8 '^(error|npm error)|FAILURE:|What went wrong|^ *Error ' /tmp/build.log | head -150
+            echo '---'
+            tail -n 40 /tmp/build.log
+            echo '```'
+          } > android/BUILD.md
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f android/BUILD.md
+          git commit -q -m "android: build report" && git push -q
