@@ -19,6 +19,8 @@ config["identifier"] = "com.kira.app"
 config["app"]["windows"] = [{"label": "main", "title": "Kira"}]
 config["bundle"].pop("resources", None)
 config["bundle"]["targets"] = "all"
+# AAudio (libaaudio), used for voice, exists from API 26.
+config["bundle"]["android"] = {"minSdkVersion": 26}
 (tauri / "tauri.conf.json").write_text(json.dumps(config, indent=2))
 
 capability = json.loads((tauri / "capabilities/main-window.json").read_text())
