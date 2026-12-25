@@ -36,7 +36,7 @@ build = (tauri / "build.rs").read_text()
 build = re.sub(r"commands\(&\[[^\]]*\]\)", 'commands(&["kira_host_dispatch"])', build)
 (tauri / "build.rs").write_text(build)
 
-# Gradle calls `npm run tauri` while building the APK.
+# Gradle calls `npm run tauri` while building the APK, so the script must exist.
 package_path = pathlib.Path("ui/package.json")
 package = json.loads(package_path.read_text())
 package["scripts"]["tauri"] = "tauri"
