@@ -104,6 +104,13 @@ impl ChatService {
                 if let Some(first) = first_token_ms.get() {
                     details.push(("first_token_ms".to_owned(), first.to_string()));
                 }
+                // The real cause, so a failure can be explained from the log by its trace id.
+                if let Some(code) = payload["code"].as_str() {
+                    details.push(("error_code".to_owned(), code.to_owned()));
+                }
+                if let Some(detail) = payload["detail"].as_str() {
+                    details.push(("error_detail".to_owned(), detail.chars().take(300).collect()));
+                }
                 telemetry::record(RuntimeEvent {
                     component: "chat".to_owned(),
                     operation: "request".to_owned(),
@@ -259,12 +266,15 @@ impl ChatService {
                 String::new()
             }
         };
+        let memory_started = std::time::Instant::now();
+        let memory_block = self.memory_block(character, &user_text, &rid);
+        let memory_ms = memory_started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
         let ctx = build(
             &*self.prompt,
             &ContextRequest {
                 messages: history,
                 character_id: character.into(),
-                memory: self.memory_block(character, &user_text, &rid),
+                memory: memory_block,
                 mood,
                 turn_extra: Some(TurnExtra {
                     text: user_text.clone(),
@@ -299,7 +309,11 @@ impl ChatService {
             user_text.clone(),
             Arc::clone(&flag),
         );
-        let tool_factory = lock(&self.tools).clone();
+        // A bare greeting carries no tool schemas or tool guidance, so it answers sooner.
+        let small_talk = job.files.is_empty()
+            && job.images.is_empty()
+            && kira_chat::route::is_small_talk(&user_text);
+        let tool_factory = lock(&self.tools).clone().filter(|_| !small_talk);
         let mut system_prompt = match (brain_config.as_ref(), brain_decision.as_ref()) {
             (Some(config), Some(decision)) => {
                 let route = plan.first().map(|route| PromptRouteInfo {
@@ -474,6 +488,7 @@ impl ChatService {
         // Timing evidence for slow replies: where did the turn spend its time?
         let pre_model_ms = started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
         let model_started = std::time::Instant::now();
+        let tools_offered = tool_port.as_ref().map_or(0, |port| port.specs().len());
         let (outcome, tool_exchanges, route_attempts) = match &tool_port {
             Some(port) => {
                 let recent_scroll = lock(&self.last_fast_scroll).as_ref().and_then(
@@ -755,6 +770,8 @@ impl ChatService {
             trace_id: Some(rid.clone()),
             details: vec![
                 ("pre_model_ms".to_owned(), pre_model_ms.to_string()),
+                ("memory_ms".to_owned(), memory_ms.to_string()),
+                ("tools_offered".to_owned(), tools_offered.to_string()),
                 ("tool_exchanges".to_owned(), tool_exchanges.to_string()),
                 ("routes_planned".to_owned(), plan.len().to_string()),
                 ("route_attempts".to_owned(), route_attempts),

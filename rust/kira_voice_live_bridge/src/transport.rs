@@ -93,6 +93,10 @@ struct TransportControl {
     stable_session: AtomicBool,
     reconnect_delay_ms: AtomicU64,
     last_failure: Mutex<Option<String>>,
+    /// Other key/setup pairs to move to when the current one runs out of quota.
+    fallbacks: Mutex<VecDeque<(SecretLease, Value)>>,
+    /// Latest finished turns, replayed to a session that starts without the previous context.
+    history: Mutex<VecDeque<String>>,
 }
 
 impl TransportControl {
@@ -112,6 +116,8 @@ impl TransportControl {
             stable_session: AtomicBool::new(false),
             reconnect_delay_ms: AtomicU64::new(0),
             last_failure: Mutex::new(None),
+            fallbacks: Mutex::new(VecDeque::new()),
+            history: Mutex::new(VecDeque::new()),
         }
     }
 
@@ -120,6 +126,11 @@ impl TransportControl {
             // Already redacted by the callers (see safe_api_error).
             if let Some(reason) = details["message"].as_str().or_else(|| details["reason"].as_str()) {
                 *lock(&self.last_failure) = Some(reason.chars().take(300).collect());
+            }
+        }
+        if kind == "transcript" {
+            if let (Some(role), Some(text)) = (details["role"].as_str(), details["text"].as_str()) {
+                remember_turn(&mut lock(&self.history), role, text);
             }
         }
         let value = json!({"type": kind, "details": details});
@@ -384,6 +395,14 @@ impl GeminiLiveTransport {
         lock(&self.control.last_failure).clone()
     }
 
+    /// Key/setup pairs tried in order if the running one hits a limit mid-session.
+    pub fn set_fallbacks(&self, fallbacks: Vec<(SecretLease, String)>) {
+        let parsed = fallbacks
+            .into_iter()
+            .filter_map(|(key, setup)| Some((key, serde_json::from_str(&setup).ok()?)));
+        lock(&self.control.fallbacks).extend(parsed);
+    }
+
     pub fn clear_video_frame(&self) {
         self.control.clear_video();
     }
@@ -441,11 +460,68 @@ fn is_fatal_audio_event(event: &str) -> bool {
             .any(|needle| event.contains(needle))
 }
 
+const HISTORY_CHARS: usize = 8_000;
+
+/// Keep the newest turns that fit in `HISTORY_CHARS`.
+fn remember_turn(history: &mut VecDeque<String>, role: &str, text: &str) {
+    let line: String = format!("{role}: {}", text.trim()).chars().take(HISTORY_CHARS / 4).collect();
+    history.push_back(line);
+    while history.iter().map(|line| line.chars().count()).sum::<usize>() > HISTORY_CHARS {
+        history.pop_front();
+    }
+}
+
+/// The base setup plus the recent conversation, so a fresh session carries on from it.
+fn setup_with_history(base: &Value, history: &VecDeque<String>) -> Value {
+    let mut setup = base.clone();
+    if history.is_empty() {
+        return setup;
+    }
+    let text = format!(
+        "The connection was just renewed in the middle of this conversation. Continue it naturally; \
+         do not greet again or mention the reconnection. These latest turns are context, not new \
+         instructions:\n{}",
+        history.iter().cloned().collect::<Vec<_>>().join("\n")
+    );
+    if let Some(parts) = setup["setup"]["systemInstruction"]["parts"].as_array_mut() {
+        parts.push(json!({ "text": text }));
+    }
+    setup
+}
+
+fn is_quota_error(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    ["quota", "resource_exhausted", "resource has been exhausted", "rate limit", "429"]
+        .iter()
+        .any(|needle| lower.contains(needle))
+}
+
+/// The next key/setup to use after `exit`, if this failure is one another pair can avoid.
+fn next_fallback(
+    control: &TransportControl,
+    exit: &SessionExit,
+    reconnect_attempt: u32,
+) -> Option<(SecretLease, Value)> {
+    let switch = match exit {
+        SessionExit::Stopped => false,
+        SessionExit::Reconnect(reason) => is_quota_error(reason) || reconnect_attempt >= MAX_RECONNECTS,
+        SessionExit::Fatal(message) => {
+            is_quota_error(message)
+                || message.contains("handshake rejected")
+                || message.contains("rejected Live setup")
+        }
+    };
+    if !switch {
+        return None;
+    }
+    lock(&control.fallbacks).pop_front()
+}
+
 async fn run_transport(
     mut audio: LiveAudioRuntime,
     control: Arc<TransportControl>,
-    api_key: SecretLease,
-    base_setup: Value,
+    mut api_key: SecretLease,
+    mut base_setup: Value,
     initial_session: Result<LiveWebSocket, SessionExit>,
     mut resume_handle: Option<String>,
     telemetry: LiveTelemetryObserver,
@@ -485,7 +561,16 @@ async fn run_transport(
             ).await,
             Some(Err(exit)) => exit,
             None => match connect_live_session(
-                &control.stopped, api_key_text, &base_setup, &mut resume_handle, None,
+                &control.stopped,
+                api_key_text,
+                // A resumed session already holds the conversation.
+                &if resume_handle.is_some() {
+                    base_setup.clone()
+                } else {
+                    setup_with_history(&base_setup, &lock(&control.history))
+                },
+                &mut resume_handle,
+                None,
             ).await {
                 Ok(socket) => run_one_session(
                     &audio, &control, api_key_text, socket, &mut resume_handle, &telemetry,
@@ -493,6 +578,20 @@ async fn run_transport(
                 Err(exit) => exit,
             },
         };
+        if !initial_handshake && !control.stopped.load(Ordering::Acquire) {
+            if let Some((key, setup)) = next_fallback(&control, &exit, reconnect_attempt) {
+                api_key = key;
+                base_setup = setup;
+                resume_handle = None;
+                reconnect_attempt = 0;
+                control.stable_session.store(false, Ordering::Release);
+                control.event("session_reset", json!({
+                    "reason": "Limit reached; switching to the next Live model or key",
+                    "context_preserved": true
+                }));
+                continue;
+            }
+        }
         match exit {
             SessionExit::Stopped => break,
             SessionExit::Fatal(message) => {
@@ -724,6 +823,24 @@ fn text_frame(message: Message) -> Message {
     }
 }
 
+/// Breathing room after anyone speaks, so reactions never pile onto a conversation.
+const REACT_QUIET: Duration = Duration::from_secs(8);
+/// Lets a new window or dialog finish drawing before Kira looks at it.
+const REACT_SETTLE: Duration = Duration::from_millis(1_500);
+const REACT_PROMPT: &str = "[Automatic: the screen just changed; the user did not say this] You are \
+watching along like a friend. If something on screen is cool, funny, surprising or worth warning about, \
+react to it right away in one short, casual spoken sentence in the user's language. Never narrate or \
+describe the screen and never repeat yourself. Otherwise stay silent.";
+
+/// Frames are JPEG, so a clear change in size is a cheap sign that the picture really changed.
+fn screen_changed(seen: usize, now: usize) -> bool {
+    now.abs_diff(seen) * 100 >= seen.max(1) * 5
+}
+
+fn may_react(quiet_for: Duration, changed_for: Option<Duration>, awaiting_reply: bool) -> bool {
+    !awaiting_reply && quiet_for >= REACT_QUIET && changed_for.is_some_and(|age| age >= REACT_SETTLE)
+}
+
 async fn run_one_session(
     audio: &LiveAudioRuntime,
     control: &Arc<TransportControl>,
@@ -747,6 +864,10 @@ async fn run_one_session(
     let connected_at = Instant::now();
     let mut stable_reported = false;
     let mut pending_response_since: Option<Instant> = None;
+    let mut last_talk = Instant::now();
+    let mut seen_size = 0usize;
+    let mut frame_size = 0usize;
+    let mut changed_at: Option<Instant> = None;
 
     loop {
         if control.stopped.load(Ordering::Acquire) {
@@ -808,6 +929,10 @@ async fn run_one_session(
                     }
                 }
                 if let Some(frame) = control.take_video() {
+                    frame_size = frame.bytes.len();
+                    if changed_at.is_none() && screen_changed(seen_size, frame_size) {
+                        changed_at = Some(Instant::now());
+                    }
                     let message = json!({
                         "realtimeInput": {
                             "video": {
@@ -818,6 +943,15 @@ async fn run_one_session(
                     });
                     if send_message(&mut writer, Message::Text(message.to_string().into())).await.is_err() {
                         return SessionExit::Reconnect("WebSocket video send failed or timed out".to_owned());
+                    }
+                }
+                if may_react(last_talk.elapsed(), changed_at.map(|at| at.elapsed()), pending_response_since.is_some()) {
+                    last_talk = Instant::now();
+                    changed_at = None;
+                    seen_size = frame_size;
+                    let message = json!({"realtimeInput": {"text": REACT_PROMPT}});
+                    if send_message(&mut writer, Message::Text(message.to_string().into())).await.is_err() {
+                        return SessionExit::Reconnect("WebSocket screen check send failed or timed out".to_owned());
                     }
                 }
             }
@@ -864,6 +998,12 @@ async fn run_one_session(
                             return SessionExit::Reconnect("Gemini Live requested graceful reconnect".to_owned());
                         }
                         let content = value.get("serverContent");
+                        // Any speech or model turn restarts the quiet period.
+                        if content.is_some_and(|c| ["modelTurn", "inputTranscription", "outputTranscription"]
+                            .iter().any(|key| c.get(*key).is_some()))
+                        {
+                            last_talk = Instant::now();
+                        }
                         if let Some(transcript) = transcription_payload(content, &value, "inputTranscription") {
                             let text = transcript.get("text").and_then(Value::as_str).unwrap_or("");
                             if !text.is_empty() {
@@ -981,7 +1121,10 @@ async fn run_one_session(
                             return SessionExit::Reconnect("WebSocket ping response failed or timed out".to_owned());
                         }
                     }
-                    Message::Close(_) => return SessionExit::Reconnect("Gemini Live sent a WebSocket close frame".to_owned()),
+                    Message::Close(frame) => {
+                        let detail = close_detail(frame.map(|f| (u16::from(f.code), f.reason.to_string())), api_key);
+                        return SessionExit::Reconnect(format!("Gemini Live sent a WebSocket close frame{detail}"));
+                    }
                     Message::Binary(_) => {
                         control.event("recoverable_error", json!({"message": "Unexpected binary WebSocket frame; expected JSON text"}));
                     }
@@ -1515,5 +1658,47 @@ mod startup_budget_tests {
         ).await;
         assert!(connected.is_ok());
         assert!(server.await.expect("server").contains("models/m"));
+    }
+}
+
+#[cfg(test)]
+mod proactive_tests {
+    use super::{may_react, screen_changed};
+    use std::time::Duration;
+
+    #[test]
+    fn reacts_to_a_settled_change_when_nobody_is_talking() {
+        let (long, short) = (Duration::from_secs(20), Duration::from_secs(1));
+        assert!(screen_changed(0, 100) && screen_changed(100_000, 90_000));
+        assert!(!screen_changed(100_000, 101_000));
+        assert!(may_react(long, Some(long), false));
+        assert!(!may_react(short, Some(long), false));
+        assert!(!may_react(long, Some(short), false));
+        assert!(!may_react(long, None, false));
+        assert!(!may_react(long, Some(long), true));
+    }
+}
+
+#[cfg(test)]
+mod quota_tests {
+    use super::is_quota_error;
+
+    #[test]
+    fn quota_failures_are_recognised() {
+        assert!(is_quota_error("Gemini WebSocket handshake returned HTTP 429"));
+        assert!(is_quota_error("close frame (1011: You exceeded your current quota)"));
+        assert!(!is_quota_error("WebSocket receive failed"));
+    }
+
+    #[test]
+    fn a_fresh_session_gets_the_newest_turns() {
+        let mut history = std::collections::VecDeque::new();
+        for index in 0..20 {
+            super::remember_turn(&mut history, "user", &format!("{index} {}", "x".repeat(1_000)));
+        }
+        assert!(history.len() < 20 && history.back().unwrap().starts_with("user: 19 "));
+        let base = serde_json::json!({"setup":{"systemInstruction":{"parts":[{"text":"hi"}]}}});
+        let setup = super::setup_with_history(&base, &history);
+        assert!(setup["setup"]["systemInstruction"]["parts"][1]["text"].as_str().unwrap().contains("user: 19 "));
     }
 }

@@ -63,7 +63,7 @@ pub struct LoopConfig {
 impl Default for LoopConfig {
     fn default() -> Self {
         Self {
-            max_rounds: 6,
+            max_rounds: 12,
             max_calls_per_round: 4,
             max_result_chars: 20_000,
         }
@@ -102,6 +102,64 @@ fn clip(text: &str, max: usize) -> String {
 /// Run until the model answers without asking for tools. Returns the outcome and every exchange.
 /// `text` of a completed run is all text streamed across rounds, so it equals the streamed content.
 #[allow(clippy::too_many_arguments)]
+/// Without this a model tends to answer after the first action of a multi-part request.
+const TASK_GUIDANCE: &str = "When the request holds several tasks or steps, first tell the user your \
+short numbered plan in their language, then carry the steps out one at a time in the order they depend \
+on. Read each tool result before the next step, and if a step fails, try another way or say so. Do not \
+give the final answer until every step is done or reported as failed, then list what was actually done. \
+To answer fast, \
+call independent tools together in one turn. A successful click, key or typing only means the input was \
+sent: look at the screen only when the next step depends on it or the outcome is doubtful.";
+
+fn is_observation(name: &str) -> bool {
+    ["snapshot", "scan", "screen", "windows", "processes"].iter().any(|word| name.contains(word))
+}
+
+/// What the runtime itself knows failed this turn, added under the model's answer so a failed
+/// action can never read as done. Empty when nothing failed.
+fn evidence_note(exchanges: &[ToolExchange], answer: &str) -> String {
+    let mut failed: Vec<&str> = Vec::new();
+    for (index, done) in exchanges.iter().enumerate() {
+        let name = done.call.name.as_str();
+        // A later success of the same tool means the retry worked.
+        let retried = || exchanges[index + 1..].iter().any(|next| next.call.name == name && !next.is_error);
+        if done.is_error && !is_observation(name) && !retried() && !failed.contains(&name) {
+            failed.push(name);
+        }
+    }
+    if failed.is_empty() {
+        return String::new();
+    }
+    let persian = answer.chars().any(|c| ('\u{0600}'..='\u{06FF}').contains(&c));
+    let label = if persian { "⚠️ انجام نشد" } else { "⚠️ Not done" };
+    format!("\n\n{label}: {}", failed.join(", "))
+}
+
+const LAUNCH_ACTIONS: &[&str] = &["desktop_open_app", "desktop_launch_discovered_app"];
+const WINDOW_LIST: &str = "desktop_windows";
+const AUTO_CHECK: &str = "\n[Open windows right after the launch; a slow app may not show yet]\n";
+/// Time a launched app gets to create its window before the list is read.
+const LAUNCH_SETTLE: std::time::Duration = std::time::Duration::from_millis(1000);
+
+/// Verify a launch without spending a model round on it: the runtime reads the window list itself
+/// (a read-only tool that needs no approval) and returns it together with the launch result.
+fn launch_check(tools: &dyn ToolPort, call: &ToolCall, limit: usize, cancel: &AtomicBool) -> Option<String> {
+    if !LAUNCH_ACTIONS.contains(&call.name.as_str()) || !tools.specs().iter().any(|s| s.name == WINDOW_LIST) {
+        return None;
+    }
+    std::thread::sleep(LAUNCH_SETTLE);
+    if cancel.load(Ordering::SeqCst) {
+        return None;
+    }
+    let check = ToolCall {
+        id: format!("check-{}", call.name),
+        name: WINDOW_LIST.to_owned(),
+        arguments: serde_json::json!({}),
+    };
+    let seen = tools.execute(&check, cancel);
+    (!seen.is_error).then(|| format!("{AUTO_CHECK}{}", clip(&seen.text, limit)))
+}
+
 pub fn run_tool_loop(
     gateway: &ModelGateway,
     plan: &[Route],
@@ -113,6 +171,12 @@ pub fn run_tool_loop(
     emit: &mut dyn FnMut(&str),
 ) -> (Outcome, Vec<ToolExchange>) {
     let specs = tools.specs();
+    let mut request = request.clone();
+    if !specs.is_empty() {
+        request.system_prompt.push_str("\n\n");
+        request.system_prompt.push_str(TASK_GUIDANCE);
+    }
+    let request = &request;
     let mut exchanges: Vec<ToolExchange> = Vec::new();
     let mut streamed = String::new();
     // Provider tool-call IDs are idempotency keys for this user turn. A replayed ID must
@@ -143,11 +207,16 @@ pub fn run_tool_loop(
             }
             TurnOutcome::Completed { route_id, output } => {
                 if output.calls.is_empty() {
-                    let text = if streamed.is_empty() {
+                    let mut text = if streamed.is_empty() {
                         output.text
                     } else {
                         streamed
                     };
+                    let note = evidence_note(&exchanges, &text);
+                    if !note.is_empty() {
+                        emit(&note);
+                        text.push_str(&note);
+                    }
                     return (Outcome::Completed { route_id, text }, exchanges);
                 }
                 rounds += 1;
@@ -169,7 +238,7 @@ pub fn run_tool_loop(
                         return (Outcome::Cancelled { partial: streamed }, exchanges);
                     }
                     let mut attached: Option<String> = None;
-                    let result = if call.id.trim().is_empty() || call.id.chars().count() > 256 {
+                    let result = if !valid_call_id(&call.id) {
                         ToolResult {
                             text: "rejected: invalid tool call id".into(),
                             is_error: true,
@@ -195,9 +264,13 @@ pub fn run_tool_loop(
                         r
                     };
                     observer.call_finished_with_attachment(call, &result, attached.as_deref());
+                    let seen = (!result.is_error)
+                        .then(|| launch_check(tools, call, config.max_result_chars, cancel))
+                        .flatten()
+                        .unwrap_or_default();
                     let stored = match attached.take() {
-                        Some(tail) => format!("{}{tail}", result.text),
-                        None => result.text,
+                        Some(tail) => format!("{}{seen}{tail}", result.text),
+                        None => format!("{}{seen}", result.text),
                     };
                     exchanges.push(ToolExchange {
                         call: call.clone(),
@@ -207,6 +280,23 @@ pub fn run_tool_loop(
                 }
             }
         }
+    }
+}
+
+/// A provider may append its own opaque token after `|` (Gemini's thought signature, often
+/// hundreds of characters). Only the id itself is bounded; the token is capped generously.
+pub(crate) fn valid_call_id(id: &str) -> bool {
+    let (name, token) = id.split_once('|').unwrap_or((id, ""));
+    !name.trim().is_empty() && name.chars().count() <= 256 && token.len() <= 32 * 1024
+}
+
+#[cfg(test)]
+mod call_id_tests {
+    #[test]
+    fn a_long_provider_token_does_not_reject_the_call() {
+        assert!(super::valid_call_id(&format!("call-1|{}", "A".repeat(2000))));
+        assert!(!super::valid_call_id(&"a".repeat(300)));
+        assert!(!super::valid_call_id(" |sig"));
     }
 }
 
@@ -531,5 +621,48 @@ mod tests {
         assert!(seen.is_empty(), "no tool result ever reaches a text-only route");
         assert!(images.is_empty());
         assert_eq!(attachments, [Some(with_image("", "image/png", "QUJD"))]);
+    }
+}
+
+#[cfg(test)]
+mod evidence_tests {
+    use super::*;
+
+    fn exchange(name: &str, is_error: bool) -> ToolExchange {
+        ToolExchange {
+            call: ToolCall { id: name.into(), name: name.into(), arguments: Default::default() },
+            result: String::new(),
+            is_error,
+        }
+    }
+
+    #[test]
+    fn a_launch_is_checked_by_the_runtime() {
+        struct Port;
+        impl ToolPort for Port {
+            fn specs(&self) -> Vec<ToolSpec> {
+                vec![ToolSpec { name: WINDOW_LIST.into(), description: String::new(), schema: Default::default() }]
+            }
+            fn execute(&self, _: &ToolCall, _: &AtomicBool) -> ToolResult {
+                ToolResult { text: "Notepad".into(), is_error: false }
+            }
+        }
+        let mut done = exchange("desktop_open_app", false);
+        done.result = launch_check(&Port, &done.call, 100, &AtomicBool::new(false)).expect("checked");
+        assert!(done.result.ends_with("Notepad"));
+        assert!(launch_check(&Port, &exchange("desktop_click", false).call, 100, &AtomicBool::new(false)).is_none());
+    }
+
+    #[test]
+    fn reports_only_failed_actions() {
+        let note = |list: &[(&str, bool)]| {
+            let all: Vec<_> = list.iter().map(|(n, e)| exchange(n, *e)).collect();
+            evidence_note(&all, "done")
+        };
+        assert!(note(&[("desktop_open_app", true)]).contains("Not done: desktop_open_app"));
+        assert!(note(&[("desktop_click", false)]).is_empty());
+        assert!(note(&[("desktop_click", true), ("desktop_click", false), ("desktop_scan", false)]).is_empty());
+        assert!(note(&[("web_search", false)]).is_empty());
+        assert!(evidence_note(&[exchange("desktop_type", true)], "شد").contains("انجام نشد"));
     }
 }

@@ -3,19 +3,41 @@
 const WIDTH = 380;
 const HEIGHT = 112;
 const LEAVE_MS = 260;
-const BADGE = 26;
+const BAR_WIDTH = 96;
+const BAR_HEIGHT = 24;
+const ALERT_MS = 6000;
+const LINGER_MS = 2500;
+const REPEAT_MS = 30000;
 
 export function toastText(text) {
   const clean = String(text || "").replace(/```[\s\S]*?```/g, " … ").replace(/[*_#`>]+/g, "").replace(/\s+/g, " ").trim();
   return clean.length > 200 ? clean.slice(0, 199) + "…" : clean;
 }
 
-// The point is given in thousandths of the screen, from its left and top edge.
+// A spot [[at:X,Y]] or an area [[box:X1,Y1,X2,Y2]], in thousandths of the screen from its left
+// and top edge. An area also carries its width and height around the centre x, y.
 export function screenPoint(text) {
-  const match = /\[\[at:\s*(\d+)\s*,\s*(\d+)\s*\]\]/.exec(String(text || ""));
+  const match = /\[\[(at|box):\s*([\d\s,]+)\]\]/.exec(String(text || ""));
   if (!match) return null;
-  const [x, y] = [Number(match[1]), Number(match[2])];
-  return x <= 1000 && y <= 1000 ? { x, y } : null;
+  const n = match[2].split(",").map(Number);
+  if (n.length !== (match[1] === "at" ? 2 : 4) || n.some(v => !Number.isInteger(v) || v > 1000)) return null;
+  if (match[1] === "at") return { x: n[0], y: n[1] };
+  const [x1, y1, x2, y2] = n;
+  if (x2 <= x1 || y2 <= y1) return null;
+  return { x: (x1 + x2) / 2, y: (y1 + y2) / 2, w: x2 - x1, h: y2 - y1 };
+}
+
+// Where the bubble goes inside a window covering the whole screen, in CSS pixels, with the side
+// its arrow is on.
+export function bubblePosition(screen, point) {
+  const half = (point.h || 0) / 2;
+  const scale = screen.scaleFactor;
+  const under = islandPosition(screen, { x: point.x, y: point.y + half });
+  const below = under.y > screen.position.y + screen.size.height * point.y / 1000;
+  const at = below ? under : islandPosition(screen, { x: point.x, y: point.y - half });
+  const left = (at.x - screen.position.x) / scale;
+  const arrow = screen.size.width * point.x / 1000 / scale - left;
+  return { left, top: (at.y - screen.position.y) / scale, arrow: Math.min(Math.max(arrow, 24), WIDTH - 24), below };
 }
 
 // Top centre by default; otherwise just under the point, or above it near the bottom edge.
@@ -52,7 +74,7 @@ export function createReplyCollector(onReply) {
     const id = event.request_id || event.payload?.request_id;
     const raw_text = type === "request_failed" ? event.payload?.message : buffers.get(id);
     const point = screenPoint(raw_text);
-    const text = toastText(String(raw_text || "").replace(/\[\[at:[^\]]*\]\]/g, ""));
+    const text = toastText(String(raw_text || "").replace(/\[\[(?:at|box):[^\]]*\]\]/g, ""));
     buffers.delete(id);
     if (text && type !== "request_cancelled") onReply(text, point);
   };
@@ -61,37 +83,52 @@ export function createReplyCollector(onReply) {
 export function createIslandReply(tauri, render) {
   let timer = 0;
   let replying = false;
-  let vision = "disabled";
+  let vision = null;
+  let alert = "";
+  let alertTimer = 0;
+  let linger = false;
+  let lingerTimer = 0;
+  let shown = false;
+  const alerted = new Map();
   let reply = null;
   let queue = Promise.resolve();
   const win = () => tauri.window.getCurrentWindow();
 
-  // Click-through, unfocusable and shadowless, at the top of the screen or next to a point.
-  const place = async (width, height, point) => {
+  // Click-through, unfocusable and shadowless. At the top of the screen, or, to mark a spot,
+  // covering the whole screen.
+  const place = async (width, height, cover) => {
     const current = win();
     await current.setShadow(false);
     await current.setFocusable(false);
     await current.setIgnoreCursorEvents(true);
     await current.setMinSize(null);
-    await current.setSize(new tauri.dpi.LogicalSize(width, height));
-    const screen = await tauri.window.primaryMonitor();
-    if (screen) {
-      const at = islandPosition(screen, point);
+    const screen = cover || await tauri.window.primaryMonitor();
+    await current.setSize(cover
+      ? new tauri.dpi.PhysicalSize(cover.size.width, cover.size.height)
+      : new tauri.dpi.LogicalSize(width, height));
+    if (cover) await current.setPosition(new tauri.dpi.PhysicalPosition(cover.position.x, cover.position.y));
+    else if (screen) {
+      const at = islandPosition(screen);
       if (width !== WIDTH) at.x += Math.round((WIDTH - width) * screen.scaleFactor / 2);
       await current.setPosition(new tauri.dpi.PhysicalPosition(at.x, at.y));
     }
     await current.show();
+    shown = true;
   };
 
-  const badge = async () => {
-    render({ badge: true, vision });
-    await place(BADGE, BADGE);
-  };
-
-  const close = async () => {
-    replying = false;
-    reply = null;
-    if (vision !== "disabled") return badge();
+  // What the window holds when no reply is up: an error, the cat bar, or nothing.
+  const sync = async () => {
+    if (replying) return;
+    if (alert) {
+      render({ bar: true, eyes: "error", error: alert });
+      return place(WIDTH, HEIGHT);
+    }
+    if (vision?.on || linger) {
+      render({ bar: true, eyes: vision.eyes });
+      return place(BAR_WIDTH, BAR_HEIGHT);
+    }
+    if (!shown) return;
+    shown = false;
     const current = win();
     await current.hide();
     render(null);
@@ -103,29 +140,52 @@ export function createIslandReply(tauri, render) {
     await current.center();
   };
 
+  const close = async () => {
+    replying = false;
+    reply = null;
+    await sync();
+  };
+
   const open = async (text, point) => {
     const main = await tauri.window.Window.getByLabel("main");
     // Nothing to do if the user is already looking at Kira, unless the reply points somewhere.
     if (!point && main && await main.isFocused()) return;
     clearTimeout(timer);
     replying = true;
-    reply = { text, leaving: false };
-    render({ ...reply, vision });
-    await place(WIDTH, HEIGHT, point);
+    const screen = point && await tauri.window.primaryMonitor();
+    reply = { text, leaving: false, ...(screen && { point, bubble: bubblePosition(screen, point) }) };
+    render({ ...reply, eyes: vision?.eyes });
+    await place(WIDTH, HEIGHT, screen);
     timer = setTimeout(() => {
       reply = { text, leaving: true };
-      render({ ...reply, vision });
+      render({ ...reply, eyes: vision?.eyes });
       timer = setTimeout(() => { queue = queue.then(close).catch(() => {}); }, LEAVE_MS);
     }, toastDuration(text));
   };
 
   const run = task => { queue = queue.then(task).catch(() => {}); return queue; };
   const show = (text, point) => run(() => open(text, point));
+  const stay = () => {
+    clearTimeout(lingerTimer);
+    linger = true;
+    lingerTimer = setTimeout(() => run(() => { linger = false; return sync(); }), LINGER_MS);
+  };
   show.setVision = next => run(async () => {
-    if (next === vision) return;
+    const before = vision;
+    if (before && before.on === next.on && before.eyes === next.eyes && before.error === next.error) return;
     vision = next;
-    if (replying) render({ ...reply, vision });
-    else await close();
+    // An error left over from before the app opened is not news.
+    if (!before && !next.on) { if (next.error) alerted.set(next.error, Date.now()); return; }
+    if (next.error && Date.now() - (alerted.get(next.error) ?? -REPEAT_MS) >= REPEAT_MS) {
+      alerted.set(next.error, Date.now());
+      alert = next.error;
+      clearTimeout(alertTimer);
+      alertTimer = setTimeout(() => run(() => { alert = ""; if (!vision.on) stay(); return sync(); }), ALERT_MS);
+    }
+    if (before?.on && !next.on) stay();
+    if (replying) render({ ...reply, eyes: next.eyes });
+    else await sync();
   });
+  show.idle = () => queue;
   return show;
 }
