@@ -8,7 +8,8 @@ const MARK_MS = 10000;
 
 // The marker text the island understands, from a desktop_mark_screen call.
 function markOf(args) {
-  const { x1, y1, x2, y2 } = args ?? {};
+  const { x1, y1, x2, y2, cx, cy, width, height } = args ?? {};
+  if (cx !== undefined && cy !== undefined) return `[[px:${cx},${cy},${width ?? 0},${height ?? 0}]]`;
   if (x2 === undefined || y2 === undefined) return `[[at:${x1},${y1}]]`;
   return `[[box:${x1},${y1},${x2},${y2}]]`;
 }
@@ -19,12 +20,17 @@ export function liveReplies(result, state = {}, now = Date.now()) {
     if (event?.kind !== "live") return [];
     try {
       const { type, details } = JSON.parse(event.message);
+      const show = (label, mark) => {
+        state.mark = mark;
+        state.at = now;
+        return `${String(label || "").trim() || "👇"} ${mark}`;
+      };
+      // A named target is resolved by the host, which then sends its own "mark" event.
+      if (type === "mark") return details?.mark ? [show(details.label, details.mark)] : [];
       if (type === "tool_call") {
-        return (details?.functionCalls ?? []).filter(call => call?.name === "desktop_mark_screen").map(call => {
-          state.mark = markOf(call.args);
-          state.at = now;
-          return `${String(call.args?.label || "").trim() || "👇"} ${state.mark}`;
-        });
+        return (details?.functionCalls ?? [])
+          .filter(call => call?.name === "desktop_mark_screen" && !call.args?.target)
+          .map(call => show(call.args?.label, markOf(call.args)));
       }
       const text = type === "transcript" && details?.role === "assistant" ? String(details.text || "").trim() : "";
       if (!text) return [];

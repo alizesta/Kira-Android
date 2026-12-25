@@ -208,6 +208,9 @@ pub use attachments::image_data_uri;
 use attachments::*;
 const AUTO_COMPACT_THRESHOLD_TOKENS: u64 = 32_000;
 const MAX_CONTEXT_TOKENS: u64 = 200_000;
+// Whole turn, counted from submission: queue wait, approvals and tool work (`desktop_task` alone may
+// run ten minutes). Each model call keeps its own shorter `timeout`.
+const TURN_DEADLINE: Duration = Duration::from_secs(900);
 // Character-based fallback is intentionally conservative for mixed Persian/English text.
 // It is an estimate, not provider-reported tokenizer usage.
 const COMPACTION_HISTORY_LIMIT: usize = 100_000;
@@ -866,7 +869,7 @@ impl ChatService {
         conversation: &str,
     ) -> Result<(u64, u64, u64), String> {
         let history = self.store.recent(character, conversation, COMPACTION_HISTORY_LIMIT)?;
-        self.compact_messages(character, conversation, history)
+        self.compact_messages(character, conversation, history, &self.compaction_cancel)
     }
 
     fn compact_messages(
@@ -874,6 +877,7 @@ impl ChatService {
         character: &str,
         conversation: &str,
         history: Vec<Message>,
+        cancel: &AtomicBool,
     ) -> Result<(u64, u64, u64), String> {
         if history.is_empty() || (history.len() == 1 && history[0].role == "assistant") {
             return Err("There is no new conversation history to compact.".to_owned());
@@ -884,8 +888,7 @@ impl ChatService {
             return Err("No model route is available for session compaction.".to_owned());
         }
         let request = compaction_model_request(history, self.timeout);
-        let cancelled = AtomicBool::new(false);
-        let (outcome, _) = self.gateway.run(&plan, &request, &cancelled, &mut |_| {});
+        let (outcome, _) = self.gateway.run(&plan, &request, cancel, &mut |_| {});
         let raw_summary = match outcome {
             Run::Completed { text, .. } if !text.trim().is_empty() => text.trim().to_owned(),
             Run::Completed { .. } => return Err("The compaction model returned an empty summary.".to_owned()),
@@ -1079,7 +1082,7 @@ impl ChatService {
             .registry
             .begin(
                 request_id.clone(),
-                Some(Deadline::after(&self.clock, self.timeout)),
+                Some(Deadline::after(&self.clock, TURN_DEADLINE)),
             )
             .map_err(|_| IpcError::new("rate_limited", "Too many active requests", true))?;
         if self

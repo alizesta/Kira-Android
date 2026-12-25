@@ -20,7 +20,10 @@ const APPROVAL_WAIT: Duration = Duration::from_secs(120);
 const MAX_GUIDANCE_CHARS: usize = 4_000;
 static RUN_SEQ: AtomicU64 = AtomicU64::new(1);
 
-const LIVE_GUIDANCE: &str = "You can control the owner's computer with the desktop_* tools while you watch the screen through live video. Look at the video and call desktop_screen or desktop_scan before any click, drag, mouse move or scroll (they are refused without a fresh look, and again after you change focus or windows), then act with one tool call, then check the next frames to confirm the effect before claiming success. If an action is refused or the screen did not change, say so plainly and do not repeat it blindly. Do the actions yourself, including games; call desktop_task only when you cannot hit the target yourself, because it is slower and has a small quota. When you tell the owner where something is, or point something out on the screen, call desktop_mark_screen so they see the spot while you speak. Read the whole screen before acting: a number in a request is the amount wanted, so use one button that does it at once (for example a x10 button) when there is one.";
+/// Finds visible text on screen and returns its island marker; the image never leaves the PC.
+pub type TextFinder = Arc<dyn Fn(&str) -> Result<String, String> + Send + Sync>;
+
+const LIVE_GUIDANCE: &str = "You can control the owner's computer with the desktop_* tools while you watch the screen through live video. Look at the video and call desktop_screen or desktop_scan before any click, drag, mouse move or scroll (they are refused without a fresh look, and again after you change focus or windows), then act with one tool call, then check the next frames to confirm the effect before claiming success. If an action is refused or the screen did not change, say so plainly and do not repeat it blindly. Do the actions yourself, including games; call desktop_task only when you cannot hit the target yourself, because it is slower and has a small quota. When you tell the owner where something is, or point something out on the screen, call desktop_mark_screen so they see the spot while you speak; for a button, field or link pass its name as `target` and the exact position is found for you. Read the whole screen before acting: a number in a request is the amount wanted, so use one button that does it at once (for example a x10 button) when there is one.";
 
 /// Keys Gemini accepts in a function parameter schema.
 const SCHEMA_KEYS: &[&str] = &[
@@ -64,6 +67,30 @@ pub fn live_declaration(spec: &ToolSpec) -> Value {
         declaration["parameters"] = schema;
     }
     declaration
+}
+
+/// Find a control by name in a `desktop_scan` result (`role|name|cx,cy|WxH`, front window
+/// first): an exact name wins over a partial one. Returns the island marker, or names to pick from.
+fn find_in_scan(scan: &str, target: &str) -> Result<String, Vec<String>> {
+    let target = target.trim().to_lowercase();
+    let rows: Vec<(&str, String)> = scan
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.rsplitn(3, '|');
+            let (size, centre, head) = (parts.next()?, parts.next()?, parts.next()?);
+            let name = head.split_once('|')?.1.trim();
+            let (x, y) = centre.split_once(',')?;
+            let (w, h) = size.split_once('x')?;
+            let number = |s: &str| s.trim().parse::<i64>().ok();
+            let marker = format!("[[px:{},{},{},{}]]", number(x)?, number(y)?, number(w)?, number(h)?);
+            (!name.is_empty()).then_some((name, marker))
+        })
+        .collect();
+    rows.iter()
+        .find(|(name, _)| name.to_lowercase() == target)
+        .or_else(|| rows.iter().find(|(name, _)| !target.is_empty() && name.to_lowercase().contains(&target)))
+        .map(|(_, marker)| marker.clone())
+        .ok_or_else(|| rows.iter().take(30).map(|(name, _)| (*name).to_owned()).collect())
 }
 
 fn allowed(name: &str) -> bool {
@@ -113,6 +140,7 @@ pub struct PortLiveExecutor {
     observed_at: Mutex<Option<Instant>>,
     /// Focused window at the last look; a coordinate action is refused once it differs.
     observed_focus: Mutex<Option<String>>,
+    find_text: Option<TextFinder>,
 }
 
 /// A coordinate action must follow an observation at most this old.
@@ -157,7 +185,12 @@ impl PortLiveExecutor {
         approve: Approver,
         active_character: Arc<dyn Fn() -> Option<String> + Send + Sync>,
     ) -> Self {
-        Self { factory, approve, active_character, cancels: Mutex::new(HashMap::new()), frames_active: None, observed_at: Mutex::new(None), observed_focus: Mutex::new(None) }
+        Self { factory, approve, active_character, cancels: Mutex::new(HashMap::new()), frames_active: None, observed_at: Mutex::new(None), observed_focus: Mutex::new(None), find_text: None }
+    }
+
+    pub fn with_text_finder(mut self, finder: TextFinder) -> Self {
+        self.find_text = Some(finder);
+        self
     }
 
     fn kira_is_active(&self) -> bool {
@@ -178,6 +211,28 @@ impl PortLiveExecutor {
             return None;
         }
         focus_of(&result.text)
+    }
+
+    /// Mark a control by its name: the position comes from Windows, not from the model.
+    fn mark_by_name(&self, target: &str, label: &str) -> Value {
+        let run_id = format!("live-mark-{}", RUN_SEQ.fetch_add(1, Ordering::Relaxed));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let Some(port) = self.factory.open(self.context(&run_id, Arc::clone(&cancel)), Arc::clone(&self.approve)) else {
+            return json!({"error": "this tool is not available in live voice"});
+        };
+        let call = ToolCall { id: run_id, name: "desktop_scan".to_owned(), arguments: json!({}) };
+        let scan = port.execute(&call, &cancel);
+        if scan.is_error {
+            return json!({"error": scan.text});
+        }
+        match find_in_scan(&scan.text, target) {
+            Ok(mark) => json!({"output": "Marked on the screen.", "mark": mark, "label": label}),
+            // Not a control: it may still be text on screen (a game, a picture, a custom app).
+            Err(names) => match self.find_text.as_ref().map(|find| find(target)) {
+                Some(Ok(mark)) => json!({"output": "Marked on the screen.", "mark": mark, "label": label}),
+                _ => json!({"error": "no control with that name; use one of these names, or give coordinates for something that is not a control", "names": names}),
+            },
+        }
     }
 
     fn context(&self, run_id: &str, cancel: Arc<AtomicBool>) -> ToolContext {
@@ -218,6 +273,11 @@ impl LiveToolExecutor for PortLiveExecutor {
     fn call(&self, id: &str, name: &str, args: &Value) -> Value {
         if !allowed(name) || !self.kira_is_active() {
             return json!({"error": "this tool is not available in live voice"});
+        }
+        if name == "desktop_mark_screen" {
+            if let Some(target) = args["target"].as_str().filter(|t| !t.trim().is_empty()) {
+                return self.mark_by_name(target, args["label"].as_str().unwrap_or(target));
+            }
         }
         if needs_frames(name) && self.frames_active.as_ref().is_some_and(|active| !active()) {
             return json!({"error": "screen sharing is off, so I cannot see the screen; ask the owner to turn on live screen sharing, then try again"});
@@ -460,5 +520,18 @@ mod tests {
         }
         assert!(answered);
         assert!(worker.join().unwrap());
+    }
+}
+
+#[cfg(test)]
+mod mark_tests {
+    use super::find_in_scan;
+
+    #[test]
+    fn a_named_control_is_found_at_its_scanned_position() {
+        let scan = "window|Editor\nbutton|Save as|10,20|30x40\nbutton|Save|50,60|7x8\n";
+        assert_eq!(find_in_scan(scan, "save").unwrap(), "[[px:50,60,7,8]]");
+        assert_eq!(find_in_scan(scan, "as").unwrap(), "[[px:10,20,30,40]]");
+        assert_eq!(find_in_scan(scan, "Print").unwrap_err(), ["Save as", "Save"]);
     }
 }
