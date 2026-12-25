@@ -1,6 +1,6 @@
 # Android probe (kira-host, aarch64)
 
-Upstream e7797cf01d800df6c2c2ba128225eaaab3e57029, exit code 0.
+Upstream 6df16a99d5c0ca06b5dd29ffd1c1b272dfdf61cc, exit code 0.
 
 ```
 ---
@@ -33,5 +33,5 @@ warning: function `map_secret_buffer_error` is never used
    |    ^^^^^^^^^^^^^^^^^^^^^^^
 
 warning: `kira-host` (lib) generated 6 warnings
-    Finished `dev` profile [unoptimized + debuginfo] target(s) in 26.28s
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 31.46s
 ```
