@@ -1,6 +1,9 @@
 name: Build Android APK
 on:
   workflow_dispatch:
+  workflow_run:
+    workflows: ['Sync from Kira and probe Android']
+    types: [completed]
   push:
     paths: ['android/lib.rs', 'android/prepare.py', '.github/workflows/android-apk.yml']
 permissions:
@@ -13,15 +16,35 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Sync new-main, skip if already released
+        id: sync
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git clone --depth 1 -b new-main https://github.com/alizesta/Kira.git /tmp/kira
+          rsync -a --delete --exclude .git --exclude .github --exclude /legacy-android --exclude /android --exclude /UPSTREAM /tmp/kira/ ./
+          git -C /tmp/kira rev-parse HEAD > UPSTREAM
+          git add -A -f . ':!.github'
+          git diff --cached --quiet || { git commit -q -m "sync: Kira new-main $(cut -c1-7 UPSTREAM)"; git push -q; }
+          if [ "${{ github.event_name }}" = "workflow_run" ] && gh release view android-latest --json body -q .body 2>/dev/null | grep -q "$(cat UPSTREAM)"; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/setup-node@v4
+        if: steps.sync.outputs.skip != 'true'
         with:
           node-version-file: ui/.nvmrc
       - uses: actions/setup-java@v4
+        if: steps.sync.outputs.skip != 'true'
         with:
           distribution: temurin
           java-version: '17'
       - name: Build
         id: build
+        if: steps.sync.outputs.skip != 'true'
         run: |
           set -o pipefail
           {
@@ -37,7 +60,7 @@ jobs:
             npx tauri android build --apk --debug --target aarch64
           } 2>&1 | tee /tmp/build.log
       - name: Publish APK
-        if: success()
+        if: success() && steps.sync.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -46,12 +69,12 @@ jobs:
           gh release delete android-latest --yes --cleanup-tag || true
           gh release create android-latest Kira-debug.apk --title "Kira Android (debug)" --notes "Automatic debug build from $(cat UPSTREAM)."
       - name: Report
-        if: always()
+        if: always() && steps.sync.outputs.skip != 'true'
         run: |
           git checkout -q -- . && git clean -qfd -e android
           git pull -q --rebase
           {
-            echo "# Android APK build: ${{ steps.build.outcome }}"
+            echo "# Android APK build: ${{ steps.build.outcome }} (upstream $(cut -c1-7 UPSTREAM))"
             echo
             echo '```'
             grep -E -A8 '^(error|npm error)|FAILURE:|What went wrong|^ *Error ' /tmp/build.log | head -150
@@ -59,7 +82,5 @@ jobs:
             tail -n 40 /tmp/build.log
             echo '```'
           } > android/BUILD.md
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -f android/BUILD.md
-          git commit -q -m "android: build report" && git push -q
+          git diff --cached --quiet || { git commit -q -m "android: build report" && git push -q; }
