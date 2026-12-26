@@ -148,6 +148,10 @@ impl MemoryStore {
         let source = open_verified_backup(&backup_path, character_id)?;
         kira_sqlite::restore_online_backup(&source, &mut destination)?;
         verify_identity(&destination, character_id)?;
+        *self
+            .vector_index
+            .lock()
+            .map_err(|_| MemoryError::LockPoisoned)? = None;
         destination.execute_batch(
             "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;",
         )?;
@@ -294,7 +298,7 @@ impl MemoryStore {
             [],
         )?;
         transaction.execute(
-            "INSERT INTO meta(key,value) VALUES('history_watermark',?1),('writer_cursor',?1),('summarized','0'),('last_archive_count','0'),('last_reply','')
+            "INSERT INTO meta(key,value) VALUES('history_watermark',?1),('writer_cursor',?1),('summary_floor',?1),('summarized','0'),('last_archive_count','0'),('last_reply','')
              ON CONFLICT(key) DO UPDATE SET value=excluded.value",
             params![watermark.to_string()],
         )?;

@@ -983,6 +983,8 @@ fn install_composite_tools(
     live_tools: Arc<crate::voice_live::DeferredLiveTools>,
     text_settings: SettingsHandleArc,
     text_capture: crate::capture::CaptureHandle,
+    store: Arc<SqliteChatStore>,
+    memory: kira_app::memory_emotion::MemoryHandle,
 ) {
     let composite_tools: Arc<dyn crate::chat_tools::ToolFactory> =
         Arc::new(crate::chat_tools::CompositeToolFactory::new(tool_factories));
@@ -1013,6 +1015,29 @@ fn install_composite_tools(
             (f64::from(bottom - top) * sy).round() as i64,
         ))
     });
+    // Voice turns go to one "Voice (Live)" conversation, through the same observer as typed chat,
+    // so they show up in history and feed automatic memory.
+    let voice_store = crate::memory_observer::ObservingStore::new(store.clone(), memory);
+    // Written on its own thread: the caller holds the voice lock and must not wait for the disk.
+    let (turns, incoming) = std::sync::mpsc::sync_channel::<(String, String)>(256);
+    let writer = std::thread::Builder::new().name("kira-voice-history".to_owned()).spawn(move || {
+        for (role, text) in incoming {
+            let saved = store
+                .create_conversation("kira", "conv-live-voice", "Voice (Live)", &serde_json::json!({}))
+                .and_then(|id| crate::chat::ChatStore::append(&voice_store, "kira", &id, &role, &text));
+            if let Err(error) = saved {
+                eprintln!("Kira: a voice turn was not saved: {error}");
+            }
+        }
+    });
+    if let Err(error) = writer {
+        eprintln!("Kira: voice history is off: {error}");
+    }
+    let record: crate::live_tool_port::TurnRecorder = Arc::new(move |role: &str, text: &str| {
+        if turns.try_send((role.to_owned(), text.to_owned())).is_err() {
+            eprintln!("Kira: a voice turn was not saved: the history queue is unavailable");
+        }
+    });
     live_tools.install(Arc::new(crate::live_tool_port::PortLiveExecutor::new(
         composite_tools,
         crate::live_tool_port::live_approver(
@@ -1038,7 +1063,7 @@ fn install_composite_tools(
     ).with_frames_active({
         let vision = vision_live.clone();
         Arc::new(move || vision.is_running())
-    }).with_text_finder(find_text)));
+    }).with_text_finder(find_text).with_recorder(record)));
 }
 
 /// Phase 22 (IPC registration): Settings and Brain-reflection commands.
@@ -1175,8 +1200,8 @@ impl Host {
             route_registry,
             diagnostics.clone(),
             emotion,
-            memory,
-            store,
+            memory.clone(),
+            store.clone(),
         )?;
         lap(&mut startup_timings, &mut mark, "register_host_ipc");
         register_skills_and_mcp(&mut dispatcher, &cfg, &mut tool_factories)?;
@@ -1192,6 +1217,8 @@ impl Host {
             live_tools,
             settings_handle.clone(),
             capture.clone(),
+            store,
+            memory,
         );
         lap(&mut startup_timings, &mut mark, "install_composite_tools");
         register_settings_and_brain_ipc(&mut dispatcher, settings_handle, profiles, brain_handle)?;

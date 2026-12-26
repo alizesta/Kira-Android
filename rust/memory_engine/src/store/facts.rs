@@ -379,6 +379,21 @@ impl MemoryStore {
         };
         let mut connection = self.lock_writer()?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        // Saying the same thing again must not pile up identical notes.
+        let existing: Option<String> = transaction
+            .query_row(
+                "SELECT id FROM facts WHERE character_id=?1 AND predicate='note' AND value=?2
+                 AND status='active' AND tier='active' LIMIT 1",
+                params![character_id.as_str(), draft.value],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(existing) = existing {
+            let id = FactId::parse(character_id, existing)?;
+            return query_fact(&transaction, character_id, &id)?.ok_or_else(|| {
+                MemoryError::CorruptDatabase("existing note could not be read back".to_owned())
+            });
+        }
         let id = FactId::generate(character_id);
         insert_fact(&transaction, character_id, &id, &draft, now)?;
         if let Some(source) = quote {

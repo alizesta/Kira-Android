@@ -72,7 +72,11 @@ Reviewed files are listed here so no agent re-reads them.
 - [x] `rust/kira_host/src/chat/worker.rs` (Claude)
 - [x] `rust/kira_host/src/chat.rs` (Claude)
 - [x] `rust/kira_host/src/{computer_agent,gamepad_tool,desktop}.rs`, `chat/approval.rs` (Claude)
-- [x] `rust/kira_host/src/{live_tool_port,screenshot_tool,vision_live}.rs`; `chat_tools.rs` lines 130-330 only (Claude)
+- [x] `rust/kira_host/src/{live_tool_port,screenshot_tool,vision_live}.rs`; all of `chat_tools.rs` non-test code (Claude)
 - [x] `rust/kira_voice_live_bridge/src/transport.rs` lines 200-1180 (Claude)
 - [x] `rust/kira_host/src/voice_live.rs` (Claude)
-- [x] `rust/memory_engine`: `store/{connection,facts}.rs`, `retrieve.rs`, `prompt/{build,render}.rs`, `text.rs`, `ingest/{common,observation}.rs`, `extract.rs` (rest of crate pending) (Claude)
+- [x] `rust/memory_engine` (lifecycle, index, ingest, retrieve, prompt, store, vectors, extract; schema/ skimmed only), `kira_app/src/memory_emotion/{memory,observation,backfill}.rs`, `kira_host/src/chat/memory.rs` (Claude)
+- [x] `chat/{attachments,commands,desktop_alias}.rs`, `settings.rs`; `settings_runtime.rs` lines 1-1040 only (Claude)
+- [x] `settings_runtime.rs` up to line 1300 (tests not reviewed); `kira_providers/src/{common,gemini,openai,anthropic}.rs` (Claude)
+- [ ] Note: `settings.import` can never succeed for changed keys (no grant path); no UI uses it today
+- [x] Conversation summaries wired: after each completed chat turn, the oldest 30 aged-out messages are folded into Memory (`summary_cursor` is a message id) (Claude)
