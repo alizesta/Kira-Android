@@ -29,8 +29,10 @@
 
 ## P0 — دامنهٔ محصول و پایداری
 
+- [~] **BRAND-001 — تغییر نام Kira به «AOne / ای‌وان» (نام‌های تجاری: A1 و Avan) و تم سفید-طلایی.** مرحلهٔ ۱: همهٔ نام‌های دیدنی و گفتاری و رنگ‌ها. شناسه‌های داخلی `kira`، مسیر داده و `com.kira.desktop` فعلاً ثابت‌اند تا داده و کلیدها حفظ شوند. (Claude، ۲۰۲۶-۱۲-۲۶)
 - [~] **OPT-095 — یکپارچه‌سازی دامنهٔ محصول Kira.** فقط هویت Kira؛ Ren/Mika، Kira Code/Kode، IDE/Workspace کدنویسی، شخصیت زنده/متحرک، Live2D/VRM، مدل 2D/3D، رقص، حرکت، ایموت، Mood Card و نور/هاله/Orb شناور خارج از محصول باشند. Memory و Emotion داخلی، Chat، Voice، Vision، Desktop و Self-Inspection فقط‌خواندنی حفظ شوند. داده‌ها و گفتگوهای قدیمی حذف نشوند. باقی‌مانده: ممیزی کامل کد/دارایی/Import/Installer و حذف هر مسیر فعال باقی‌مانده.
 - [~] **BUG-044 — Self-Observation و چرخهٔ عمر Host/Bootstrap.** لغو، Cache، Worker join، Shutdown و شواهد Latency باید قابل‌اتکا باشند. پذیرش نصب‌شدهٔ Windows، سخت‌افزار صوتی و Restart/Shutdown باقی است؛ جزئیات در [Bugsbunny](Bugsbunny.md).
+- [~] **CI-001 — Emotion Persistence Boundary lockfile.** همگامسازی فقط ورودیهای مفقود `vigem-client` در `ui/src-tauri/Cargo.lock`، بدون ارتقای crateهای دیگر؛ معیار پذیرش: `cargo metadata --manifest-path ui/src-tauri/Cargo.toml --locked` موفق شود.
 - [ ] **OPT-040 — بازبینی مستقل معماری.** ارزیابی مستقل معماری و ثبت فقط ریسک‌های واقعی باز؛ خودارزیابی مجری برای تأیید نهایی کافی نیست.
 
 ## P1 — Chat، Desktop و Vision
@@ -80,3 +82,10 @@ Reviewed files are listed here so no agent re-reads them.
 - [x] `settings_runtime.rs` up to line 1300 (tests not reviewed); `kira_providers/src/{common,gemini,openai,anthropic}.rs` (Claude)
 - [ ] Note: `settings.import` can never succeed for changed keys (no grant path); no UI uses it today
 - [x] Conversation summaries wired: after each completed chat turn, the oldest 30 aged-out messages are folded into Memory (`summary_cursor` is a message id) (Claude)
+- [x] `rust/kira_voice_live_bridge` (`lib.rs`, `transport.rs` non-test code); fixed long Live replies skipping words (playback queue held only 2.4s) (Claude)
+- [x] `rust/kira_app/src/voice.rs` non-test code; fixed false "no session" error when closing voice (Claude)
+- [x] `kira_providers/src/{connection_test,credential,usage,model_catalog,computer_use}.rs` (Claude)
+- [x] `kira_host/src/providers.rs`, `settings_runtime.rs` (complete) (Claude)
+- [x] `kira_vision` (all); `kira_desktop` except `windows.rs`, `windows_raw.rs`, `capabilities.rs`, `fake.rs` (Claude)
+- [x] `kira_desktop/src/{windows,windows_raw}.rs` (backend paths; app discovery section skimmed) (Claude)
+- [x] `ui/src/chat/{ChatWorkspace,message-list}.jsx`, stream-buffer, tool-progress, screenshot-delivery (markup section skimmed) (Claude)

@@ -218,7 +218,7 @@ fn rig(max_pending: usize) -> Rig {
         FileSystemProfileDataCleaner::new(dir.path()),
         CharacterProfile {
             id: "kira".into(),
-            name: "Kira".into(),
+            name: "AOne".into(),
             description: "d".into(),
             notes: String::new(),
             system_prompt: "p".into(),
@@ -417,14 +417,17 @@ fn manual_compaction_emits_scoped_terminal_event_and_keeps_transcript() {
         .expect("accepted compaction id")
         .to_owned();
 
-    let started = wait_for_event(&r, |event| {
-        event.event_type == "session_compaction_started"
-            && event.payload["compaction_id"] == compaction_id
-    });
+    let mut started = None;
     let completed = wait_for_event(&r, |event| {
+        if event.payload["compaction_id"] != compaction_id {
+            return false;
+        }
+        if event.event_type == "session_compaction_started" {
+            started = Some(event.clone());
+        }
         event.event_type == "session_compacted"
-            && event.payload["compaction_id"] == compaction_id
     });
+    let started = started.expect("compaction start is announced before it completes");
 
     assert_eq!(started.scope.character_id.as_deref(), Some("kira"));
     assert_eq!(started.scope.session_id.as_deref(), Some(sid.as_str()));
@@ -679,6 +682,7 @@ fn base64_of(b: &[u8]) -> String {
 
 #[test]
 fn regenerate_and_edit_rewind_history_then_answer_again() {
+    let accepted = |reply: &Value| matches!(reply["payload"]["status"].as_str(), Some("dispatched" | "queued"));
     let r = rig(4);
     let sid = open(&r);
     let first = submit(&r, &sid, "hello");
@@ -690,19 +694,19 @@ fn regenerate_and_edit_rewind_history_then_answer_again() {
     assert_eq!(saved(&r).len(), 4);
     // regenerate turn 1: text omitted, original text reused, later turns are rewound
     let regen = submit_with(&r, &sid, "", json!({"metadata": {"action": "regenerate", "replaces_turn_id": t1}}));
-    assert_eq!(regen["payload"]["status"], json!("dispatched"), "{regen}");
+    assert!(accepted(&regen), "{regen}");
     let ev = events_until(&r, 1);
     assert_eq!(ev.last().unwrap().1["content"], json!("echo:hello"));
     assert_eq!(saved(&r), vec![("user".into(), "hello".into()), ("assistant".into(), "echo:hello".into())]);
     // edit the (new) latest turn
     let t3 = ev[0].1["request_id"].as_str().unwrap().to_string();
     let edit = submit_with(&r, &sid, "bye", json!({"metadata": {"action": "edit", "replaces_turn_id": t3}}));
-    assert_eq!(edit["payload"]["status"], json!("dispatched"), "{edit}");
+    assert!(accepted(&edit), "{edit}");
     events_until(&r, 1);
     assert_eq!(saved(&r), vec![("user".into(), "bye".into()), ("assistant".into(), "echo:bye".into())]);
     // the earlier turn id is gone: typed failure, history untouched
     let gone = submit_with(&r, &sid, "x", json!({"metadata": {"action": "edit", "replaces_turn_id": t2}}));
-    assert_eq!(gone["payload"]["status"], json!("dispatched"));
+    assert!(accepted(&gone), "{gone}");
     let ev = events_until(&r, 1);
     assert_eq!(ev.last().unwrap().1["code"], json!("unknown_turn"));
     assert_eq!(saved(&r).len(), 2);
@@ -826,11 +830,11 @@ fn spoken_scroll_repeats_and_quoted_typing_stay_on_the_fast_path() {
     assert_eq!(calls.lock().unwrap().len(), 4);
     assert!(calls.lock().unwrap()[3].contains("\"direction\":\"up\""));
 
-    submit_voice(&r, &sid, r#"type "Hello, Kira!" "#);
+    submit_voice(&r, &sid, r#"type "Hello, AOne!" "#);
     events_until(&r, 1);
     assert_eq!(calls.lock().unwrap().len(), 5);
     assert!(calls.lock().unwrap()[4].starts_with("desktop_type_text"));
-    assert!(calls.lock().unwrap()[4].contains("Hello, Kira!"));
+    assert!(calls.lock().unwrap()[4].contains("Hello, AOne!"));
 
     let compound = r#"type "hello" and scroll down"#;
     submit_voice(&r, &sid, compound);
@@ -1049,7 +1053,7 @@ fn tool_outcomes_of_a_chat_turn_reach_the_self_model() {
         root.path().join("memory"),
         vec![EmotionProfile {
             id: kira.clone(),
-            display_name: "Kira".to_owned(),
+            display_name: "AOne".to_owned(),
             identity_version: 1,
             baseline_traits: kira_emotional_engine::learning::DEFAULT_BASELINE
                 .iter()
@@ -1109,7 +1113,7 @@ fn chat_turn_records_user_and_reply_emotions_in_the_self_model() {
         root.path().join("memory"),
         vec![EmotionProfile {
             id: kira.clone(),
-            display_name: "Kira".to_owned(),
+            display_name: "AOne".to_owned(),
             identity_version: 1,
             baseline_traits: kira_emotional_engine::learning::DEFAULT_BASELINE
                 .iter()

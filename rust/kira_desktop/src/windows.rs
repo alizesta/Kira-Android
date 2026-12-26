@@ -49,7 +49,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetCursorPos, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId,
-    GetAncestor, IsWindow, IsWindowVisible, PostMessageW, SetCursorPos, SetForegroundWindow,
+    GetAncestor, IsWindow, IsWindowVisible, PostMessageW, SetCursorPos, SetForegroundWindow, IsIconic, ShowWindow, SW_RESTORE,
     WindowFromPoint, GA_ROOT, SW_SHOWNORMAL, WM_CLOSE,
 };
 
@@ -781,7 +781,7 @@ fn launch_shortcut(path: &Path) -> Result<(), BackendError> {
 
 const UIA_EDIT_CONTROL_TYPE: i32 = 50004;
 
-/// How far (px) the pointer may differ from where Kira last put it before it counts as the user
+/// How far (px) the pointer may differ from where AOne last put it before it counts as the user
 /// moving it. Absorbs rounding from DPI scaling; a safe default, not yet a setting.
 /// A baseline older than this is ignored: between separate commands the user may legitimately
 /// use the mouse, so only movement inside one action sequence counts as a takeover.
@@ -804,11 +804,11 @@ struct SnapshotCache {
 pub struct WindowsBackend {
     kill: KillSwitch,
     pointer_tolerance: PointerToleranceProvider,
-    /// Where Kira last placed the pointer; `None` until Kira has moved it (OPT-056).
+    /// Where AOne last placed the pointer; `None` until AOne has moved it (OPT-056).
     expected: Mutex<Option<((i32, i32), std::time::Instant)>>,
-    /// True only while Kira itself holds the left button (inside click/drag).
+    /// True only while AOne itself holds the left button (inside click/drag).
     kira_button_down: AtomicBool,
-    /// Inputs Kira may have partially pressed; retained until the matching key-up is sent.
+    /// Inputs AOne may have partially pressed; retained until the matching key-up is sent.
     held_keys: Mutex<Vec<u16>>,
     held_text_units: Mutex<Vec<u16>>,
     /// One bounded snapshot's portable UIA runtime identities; no COM interfaces cross threads.
@@ -1008,7 +1008,7 @@ impl WindowsBackend {
         Ok(moved)
     }
 
-    /// Fail closed if the cursor probe fails; ignore only buttons/keys Kira currently owns.
+    /// Fail closed if the cursor probe fails; ignore only buttons/keys AOne currently owns.
     fn user_takeover_detected(&self, kira_pressed_keys: &[u16]) -> bool {
         if self.pointer_moved_by_user().unwrap_or(true) {
             return true;
@@ -1386,6 +1386,8 @@ pub fn spawn_kill_hotkey(kill: KillSwitch) -> bool {
     let spawned = std::thread::Builder::new().name("kira-desktop-kill-hotkey".into()).spawn(move || {
         // SAFETY: registers on this thread's queue, then pumps only its own messages.
         let ok = unsafe { RegisterHotKey(HWND(0), 1, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 0x13) }.is_ok();
+        // With Ctrl held, many keyboards report the Pause key as Break (VK_CANCEL), so register both.
+        let _ = unsafe { RegisterHotKey(HWND(0), 2, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 0x03) };
         let _ = tx.send(ok);
         if !ok {
             return;
@@ -1791,7 +1793,7 @@ impl DesktopBackend for WindowsBackend {
             let _ = self.release_all();
             return Err(error);
         }
-        // A physical key/button pressed while Kira holds the mouse cancels the click.
+        // A physical key/button pressed while AOne holds the mouse cancels the click.
         if self.user_takeover_detected(&[]) {
             let _ = self.release_all();
             return Err(BackendError::UserTookControl);
@@ -1960,6 +1962,10 @@ impl DesktopBackend for WindowsBackend {
             return Err(BackendError::Failed("window is outside the current interactive session".into()));
         }
         let hwnd = HWND(window.handle as isize);
+        // SetForegroundWindow leaves a minimized window minimized.
+        if unsafe { IsIconic(hwnd) }.as_bool() {
+            let _ = unsafe { ShowWindow(hwnd, SW_RESTORE) };
+        }
         // SAFETY: hwnd was revalidated against HWND, PID and process creation time.
         if !unsafe { SetForegroundWindow(hwnd) }.as_bool() {
             return Err(BackendError::Failed("Windows refused to activate the selected window".into()));

@@ -31,9 +31,9 @@ export default function ChatWorkspace({ locale = "fa" }) {
   const fa = locale === "fa";
   const text = fa ? {
     welcome: "خوش برگشتی", greeting: "امروز از کجا شروع کنیم؟", conversations: "گفتگوها",
-    newChat: "گفتگوی تازه", search: "جستجوی گفتگوها", composer: "پیامت را برای کیرا بنویس...",
+    newChat: "گفتگوی تازه", search: "جستجوی گفتگوها", composer: "پیامت را برای ای‌وان بنویس...",
     send: "ارسال", stop: "توقف", noMessages: "هنوز پیامی در این گفتگو نیست.",
-    noConversation: "برای شروع، یک گفتگوی تازه بساز.", unavailable: "اتصال به هسته کیرا برقرار نیست.",
+    noConversation: "برای شروع، یک گفتگوی تازه بساز.", unavailable: "اتصال به هسته ای‌وان برقرار نیست.",
     loading: "در حال بارگذاری...", retry: "تلاش دوباره",
     disconnected: "قطع اتصال", archived: "بایگانی", emptyConversations: "گفتگویی پیدا نشد.",
     conversationOptions: "گزینه‌های گفتگو", renameConversation: "تغییر نام", shareConversation: "کپی متن گفتگو",
@@ -45,16 +45,16 @@ export default function ChatWorkspace({ locale = "fa" }) {
     shareFailed: "کپی متن گفتگو انجام نشد.",
     attachment: "افزودن پیوست", attachmentLimit: "حداکثر ۵ فایل و مجموع ۳ مگابایت", removeAttachment: "حذف پیوست", captureScreen: "گرفتن اسکرین‌شات", captureScreenDone: "تصویر به پیوست‌ها اضافه شد", captureUnavailable: "سرویس تصویربرداری میزبان در دسترس نیست.", archiveConfirmTitle: "بایگانی گفتگو؟", archiveConfirmBody: "این گفتگو از فهرست فعال خارج می‌شود؛ تاریخچه آن حذف نخواهد شد.", confirmArchive: "بایگانی کن", cancel: "انصراف", previewAttachment: "پیش‌نمایش پیوست", activity: "فعالیت ابزار",
     refreshVision: "بازخوانی وضعیت",
-    tray: "مخفی‌کردن در System Tray", trayUnavailable: "System Tray در دسترس یا فعال نیست", companion: "نمایش / مخفی‌کردن پنجره کیرا", companionFailed: "کنترل پنجره کیرا در دسترس نیست", webSearch: "جست‌وجوی وب", imageSearch: "جست‌وجوی تصویر", today: "امروز", error: "خطا", dismiss: "بستن",
+    tray: "مخفی‌کردن در System Tray", trayUnavailable: "System Tray در دسترس یا فعال نیست", companion: "نمایش / مخفی‌کردن پنجره ای‌وان", companionFailed: "کنترل پنجره ای‌وان در دسترس نیست", webSearch: "جست‌وجوی وب", imageSearch: "جست‌وجوی تصویر", today: "امروز", error: "خطا", dismiss: "بستن",
     statusReady: "آماده", unavailableData: "داده‌ای در دسترس نیست",
     actionCopy: "کپی", actionEdit: "ویرایش نوبت", actionRegenerate: "تولید دوباره", actionSpeak: "خواندن با صدا",
     surprise: "غافلگیرم کن", surpriseLocal: "پیشنهاد محلی · بدون درخواست مدل", voiceLast: "خواندن آخرین پاسخ",
     retrying: "در حال اتصال مجدد...", statConversations: "گفتگوها", statMessages: "پیام‌ها", statState: "وضعیت پاسخ", responding: "در حال پاسخ"
   } : {
     welcome: "Welcome back", greeting: "Where shall we begin today?", conversations: "Conversations",
-    newChat: "New chat", search: "Search conversations", composer: "Write a message to Kira...",
+    newChat: "New chat", search: "Search conversations", composer: "Write a message to AOne...",
     send: "Send", stop: "Stop", noMessages: "There are no messages in this conversation yet.",
-    noConversation: "Create a new conversation to get started.", unavailable: "Kira Core is not connected.",
+    noConversation: "Create a new conversation to get started.", unavailable: "AOne Core is not connected.",
     loading: "Loading...", retry: "Retry",
     disconnected: "Disconnected", archived: "Archive", emptyConversations: "No conversations found.",
     conversationOptions: "Conversation options", renameConversation: "Rename", shareConversation: "Copy transcript",
@@ -66,7 +66,7 @@ export default function ChatWorkspace({ locale = "fa" }) {
     shareFailed: "Could not copy the conversation transcript.",
     attachment: "Attach files", attachmentLimit: "Up to 5 files, 3 MB combined", removeAttachment: "Remove attachment", captureScreen: "Take screenshot", captureScreenDone: "Screen capture added", captureUnavailable: "The Host capture service is unavailable.", archiveConfirmTitle: "Archive conversation?", archiveConfirmBody: "This conversation will leave the active list; its history will not be deleted.", confirmArchive: "Archive", cancel: "Cancel", previewAttachment: "Attachment preview", activity: "Tool activity",
     refreshVision: "Refresh status",
-    tray: "Hide to System Tray", trayUnavailable: "System Tray is not available or enabled", companion: "Toggle Kira window", companionFailed: "Kira window control is unavailable", webSearch: "Web search", imageSearch: "Image search", today: "Today", error: "Error", dismiss: "Dismiss",
+    tray: "Hide to System Tray", trayUnavailable: "System Tray is not available or enabled", companion: "Toggle AOne window", companionFailed: "AOne window control is unavailable", webSearch: "Web search", imageSearch: "Image search", today: "Today", error: "Error", dismiss: "Dismiss",
     statusReady: "Ready", unavailableData: "No data available",
     actionCopy: "Copy", actionEdit: "Edit turn", actionRegenerate: "Regenerate", actionSpeak: "Read aloud",
     surprise: "Surprise me", surpriseLocal: "Local suggestion · no model request", voiceLast: "Read latest answer",
@@ -191,6 +191,7 @@ export default function ChatWorkspace({ locale = "fa" }) {
   const [queue, setQueue] = useState([]);
   const cancelWantedRef = useRef(false);
   const lastSentRef = useRef("");
+  const startingConversationRef = useRef(false);
   const supplementalMessages = useMemo(
     () => localMessages.filter(item => !item.conversationId || item.conversationId === activeConversationId),
     [localMessages, activeConversationId]
@@ -217,16 +218,6 @@ export default function ChatWorkspace({ locale = "fa" }) {
 
   const call = useCallback((command, payload = {}, characterId) =>
     callCore(command, payload, characterId), []);
-
-  const [desktopKill, setDesktopKill] = useState(false);
-  const toggleDesktopKill = async () => {
-    try {
-      const res = await call("desktop.kill", { engaged: !desktopKill }, "kira");
-      setDesktopKill(res?.engaged === true);
-    } catch {
-      setStatusMessage(fa ? "تغییر وضعیت توقف اضطراری انجام نشد." : "Could not change the desktop kill switch.");
-    }
-  };
 
   const callShell = useCallback(async (method, ...args) => {
     const nativeMethod = window.kiraShell?.[method];
@@ -520,7 +511,7 @@ export default function ChatWorkspace({ locale = "fa" }) {
           eventId: `${runId}:approval`
         }));
         const sessionId = String(eventSession || "live");
-        const summary = String(payload.text || "Kira requests permission to perform an action.");
+        const summary = String(payload.text || "AOne requests permission to perform an action.");
         void (async () => {
           let approved = false;
           try {
@@ -632,7 +623,7 @@ export default function ChatWorkspace({ locale = "fa" }) {
         }
         if (document.hidden && !activityWasActiveRef.current && type !== "request_cancelled") {
           notifyShell(
-            type === "request_failed" ? text.error : "Kira",
+            type === "request_failed" ? text.error : "AOne",
             type === "request_failed" ? String(event.payload?.message || text.error) : (fa ? "پاسخ آماده است." : "A response is ready.")
           );
         }
@@ -862,6 +853,11 @@ export default function ChatWorkspace({ locale = "fa" }) {
       }
       return;
     }
+    // A second Enter while the first message is still creating its conversation made two.
+    if (!activeConversationRef.current) {
+      if (startingConversationRef.current) return;
+      startingConversationRef.current = true;
+    }
     setError("");
     setStatusMessage("");
     let conversationId = activeConversationRef.current;
@@ -880,6 +876,7 @@ export default function ChatWorkspace({ locale = "fa" }) {
         setActiveConversationId(conversationId);
         activeConversationRef.current = conversationId;
       }
+      startingConversationRef.current = false;
       replacementTurnId = !fromQueue && pendingEditTurn
         && pendingEditTurn.characterId === activeCharacterRef.current
         && pendingEditTurn.conversationId === conversationId
@@ -946,6 +943,7 @@ export default function ChatWorkspace({ locale = "fa" }) {
         await refreshActiveConversation();
       }
     } catch (cause) {
+      startingConversationRef.current = false;
       setBusy(false);
       setActiveRequestId("");
       requestIdRef.current = "";
@@ -1497,7 +1495,7 @@ export default function ChatWorkspace({ locale = "fa" }) {
     void performMessageAction("speak", lastReadableMessage);
   }); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const characterName = "Kira";
+  const characterName = "AOne";
   const hour = new Date().getHours();
   const greetingTitle = fa
     ? (hour < 12 ? "صبح بخیر، عزیزم" : hour < 18 ? "ظهر بخیر، عزیزم" : "عصر بخیر، عزیزم")
@@ -1507,7 +1505,7 @@ export default function ChatWorkspace({ locale = "fa" }) {
   return <section className={"kira-chat-workspace" + (historyOpen ? " is-history-open" : "")} dir="ltr">
     {sideSlot && createPortal(<aside className="kira-conversation-rail" dir={fa ? "rtl" : "ltr"}>
       <div className="kira-rail-heading">
-        <div><span className="kira-eyebrow">KIRA · CHAT</span><h2>{text.conversations}</h2></div>
+        <div><span className="kira-eyebrow">AONE · CHAT</span><h2>{text.conversations}</h2></div>
         <button className="kira-icon-button" type="button" disabled={loading} onClick={createConversation} title={text.newChat} aria-label={text.newChat}><Icon name="plus" /></button>
       </div>
       <label className="kira-search">
@@ -1570,12 +1568,12 @@ export default function ChatWorkspace({ locale = "fa" }) {
             <button type="button" title={text.companion} aria-label={text.companion} onClick={() => void callShell("toggleCompanion").catch(() => setError(text.companionFailed))}><Icon name="person" /></button>
             <span className="kira-ready"><Icon name="sparkle" /> {isBusy && viewingRun ? text.responding : (bridgeReady ? text.statusReady : text.disconnected)}</span>
             <button type="button" title={(fa ? "جستجو" : "Search") + " (Ctrl+F)"} aria-label={fa ? "جستجو" : "Search"} onClick={() => { setFindOpen(open => !open); setFind(""); }}><Icon name="search" /></button>
-            <button type="button" title={fa ? "فیلتر فرستنده" : "Filter by sender"} aria-label={fa ? "فیلتر فرستنده" : "Filter by sender"} onClick={() => setRoleFilter(value => value === "" ? "assistant" : value === "assistant" ? "user" : "")}><Icon name="filter" />{roleFilter && <small> {roleFilter === "user" ? (fa ? "من" : "You") : "Kira"}</small>}</button>
+            <button type="button" title={fa ? "فیلتر فرستنده" : "Filter by sender"} aria-label={fa ? "فیلتر فرستنده" : "Filter by sender"} onClick={() => setRoleFilter(value => value === "" ? "assistant" : value === "assistant" ? "user" : "")}><Icon name="filter" />{roleFilter && <small> {roleFilter === "user" ? (fa ? "من" : "You") : "AOne"}</small>}</button>
           </div>
           {messages.length === 0 && supplementalMessages.length === 0 && !shownStreamingText ? <div className="kira-chat-empty"><KiraMark size="large" /><h2>{text.greeting}</h2><p>{text.noConversation}</p></div> :
             <VirtualMessageList messages={visibleMessages} supplementalMessages={supplementalMessages} streamingText={shownStreamingText} locale={locale} text={text} onMessageAction={performMessageAction} conversationId={activeConversationId} />}
           {isBusy && viewingRun && toolProgressRequestId && toolProgressRequestId === activeRequestId && toolProgress.length > 0 && <div className="kira-chat-tool-progress" role="status" aria-live="polite">
-            <strong>{fa ? "فعالیت ابزارهای کیرا" : "Kira tool activity"}</strong>
+            <strong>{fa ? "فعالیت ابزارهای ای‌وان" : "AOne tool activity"}</strong>
             <div className="kira-chat-tool-progress__items">
               {toolProgress.slice(-5).map(item => {
                 const labels = {
@@ -1626,7 +1624,7 @@ export default function ChatWorkspace({ locale = "fa" }) {
             <textarea aria-label={text.composer} value={draft} rows={1} disabled={!bridgeReady || loading}
               placeholder={text.composer} onChange={event => setDraft(event.target.value)}
               onKeyDown={event => {
-                if (event.key === "Enter" && !event.shiftKey) {
+                if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
                   event.preventDefault();
                   void submit(event);
                 }
@@ -1656,7 +1654,7 @@ export default function ChatWorkspace({ locale = "fa" }) {
     <aside className="kira-chat-side-rail" dir={fa ? "rtl" : "ltr"}>
       <GlassSurface className="kira-hero-card">
         <div className="kira-identity-card">
-          <img className="kira-identity-portrait" src="/avatars/kira.jpg" alt={fa ? "تصویر کیرا" : "Kira"} />
+          <img className="kira-identity-portrait" src="/avatars/kira.jpg" alt={fa ? "تصویر ای‌وان" : "AOne"} />
           <div><h2>{characterName} <Icon name="sparkle" /></h2><p>{fa ? "دستیار دسکتاپ" : "Desktop assistant"}</p></div>
         </div>
         <div className="kira-hero-actions">
