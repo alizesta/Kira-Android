@@ -6,10 +6,14 @@ import shutil
 
 tauri = pathlib.Path("ui/src-tauri")
 shutil.copy("android/lib.rs", tauri / "src/lib.rs")
+shutil.copy("android/keystore.rs", tauri / "src/keystore.rs")
 
 cargo = (tauri / "Cargo.toml").read_text()
 cargo = cargo.replace('"tray-icon", ', "")
 cargo = re.sub(r"(?m)^tauri-plugin-global-shortcut.*\n", "", cargo)
+# Used by the Android Keystore vault.
+cargo, count = re.subn(r"(?m)^(kira-app = .*)$", r'\1\nkira-core = { path = "../../rust/kira-core" }\njni = "0.21"', cargo)
+assert count == 1, "kira-app dependency not found"
 cargo = cargo.replace("[[bin]]", '[lib]\nname = "kira_mobile"\ncrate-type = ["staticlib", "cdylib", "rlib"]\n\n[[bin]]', 1)
 (tauri / "Cargo.toml").write_text(cargo)
 (tauri / "src/main.rs").write_text("fn main() {\n    kira_mobile::run();\n}\n")
